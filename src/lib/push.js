@@ -58,7 +58,11 @@ async function enableWebPush() {
   const perm = await Notification.requestPermission()
   if (perm !== 'granted') throw new Error('Notification permission was denied.')
 
-  const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js')
+  // Register under Firebase's own push scope so this worker does not replace
+  // the app-shell worker (/sw.js), which owns the root scope.
+  const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+    scope: '/firebase-cloud-messaging-push-scope',
+  })
   const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg })
   await saveToken(token, 'web')
 

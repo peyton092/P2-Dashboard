@@ -21,6 +21,39 @@
 Role resolution uses a custom claim (`request.auth.token.role`) when present,
 otherwise the `users/{uid}` doc.
 
+## Verified in the emulator
+
+Each role (signed out, owner, internal, builder, client, and a self registered
+account with no user record) was exercised against these rules in the Firestore
+emulator:
+
+- Signed out: no access to anything.
+- Owner and internal: can read user records, OAuth config, team scores, app
+  settings, and error logs.
+- Builder, client, unprovisioned: denied on all of the above, and cannot edit
+  their own user record to raise their role.
+- Any signed in account: can create an error log entry in the fixed shape, and
+  cannot read logs back.
+
+Staff checks previously failed for every account without a custom `role` claim,
+because reading a missing claim raises an error in rules. `userRole()` now reads
+the claim with `.get('role', null)`.
+
+## Open risk: unprovisioned accounts
+
+Operational collections are readable and writable by ANY signed in account,
+including one with no `users/{uid}` record. If Email/Password sign up is open in
+Firebase Authentication, a stranger can create an account with the public web
+API key and then read or change jobs, change orders, and the rest of the
+operational data. Close it by doing both:
+
+1. Firebase console, Authentication, Settings, User actions: turn off
+   "Enable create (sign up)" once staff accounts are created another way, or
+   move account creation into a Cloud Function.
+2. Require a provisioned role in the rules for operational data
+   (`userRole() in ['owner','internal','builder','client']`). Confirm first that
+   every real user has a `users/{uid}` record, or they will be locked out.
+
 ## Known limitation — read isolation
 
 The builder and client portals scope **what each user sees in JavaScript**

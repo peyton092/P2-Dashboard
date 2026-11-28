@@ -56,6 +56,34 @@ npm run dev          # http://localhost:5173
 
 `npm run build` produces `dist/` — `firebase deploy --only hosting` ships it.
 
+### Local emulators (safe sandbox, no production data)
+
+Run the whole app against the Firebase Emulator Suite. Requires Java 11 or newer.
+
+```bash
+# Terminal 1: local Auth + Firestore, loading firestore.rules
+npx firebase-tools emulators:start --only auth,firestore
+
+# Terminal 2: create one login per role, then start the app pointed at the emulators
+node scripts/seed-emulator.mjs
+echo "VITE_USE_EMULATORS=true" > .env.local
+npm run dev
+```
+
+Logins created by the seed script (password `local-dev-only`):
+`owner@p2.test`, `pm@p2.test`, `builder@p2.test`, `client@p2.test`.
+
+The emulator switch only works in the dev server. A production build always talks to the real project.
+Emulator data is wiped when the emulators stop. The first staff sign in seeds the 44 demo jobs.
+File uploads and the QuickBooks or CompanyCam buttons also need the storage and functions emulators, which have not been exercised yet.
+
+### Checks before shipping
+
+```bash
+npm run lint      # must be clean
+npm run build     # must succeed
+```
+
 ## Firebase Cloud Functions (QuickBooks + CompanyCam OAuth)
 
 The Connect QuickBooks / Connect CompanyCam buttons in Settings call Cloud Functions. Both use the same OAuth pattern (Cloud Function → provider authorize URL → redirect back → token exchange → tokens in Firestore). Setup steps and required provider config are in [`functions/QUICKBOOKS_SETUP.md`](./functions/QUICKBOOKS_SETUP.md) and [`functions/COMPANYCAM_SETUP.md`](./functions/COMPANYCAM_SETUP.md).

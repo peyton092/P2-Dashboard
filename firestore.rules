@@ -23,11 +23,13 @@ service cloud.firestore {
     }
 
     // Role comes from a custom claim when present, otherwise the users doc.
+    // NOTE: read the claim with .get(): `request.auth.token.role` on a token
+    // that has no such claim raises an error, which denies the whole rule.
     function userRole() {
-      return request.auth.token.role != null
+      return request.auth.token.get('role', null) != null
         ? request.auth.token.role
         : (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', null)
             : null);
     }
 
@@ -73,6 +75,20 @@ service cloud.firestore {
     match /urgent_items/{doc}       { allow read, write: if signedIn(); }
     match /history/{doc}            { allow read, write: if signedIn(); }
     match /supplier_invoices/{doc}  { allow read, write: if signedIn(); }
+
+    // ── Internal team tools (Team leaderboard). Staff only. ─────────────────
+    match /crew_scores/{doc}        { allow read, write: if isStaff(); }
+    match /app_settings/{doc}       { allow read, write: if isStaff(); }
+
+    // ── Client error reports (src/lib/errorLogger.js). Write-only for ──────
+    //    signed-in users, bounded in size; only staff can read them back.
+    match /error_logs/{doc} {
+      allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['message', 'stack', 'source', 'userEmail', 'url', 'timestamp'])
+                    && request.resource.data.message is string && request.resource.data.message.size() <= 1000
+                    && request.resource.data.stack is string && request.resource.data.stack.size() <= 3000;
+      allow read: if isStaff();
+    }
 
     // Default deny: any path not matched above is inaccessible.
   }

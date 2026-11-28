@@ -1,11 +1,11 @@
 import { initializeApp, getApps } from 'firebase/app'
 import {
-  initializeFirestore, persistentLocalCache,
+  initializeFirestore, persistentLocalCache, connectFirestoreEmulator,
   persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
 } from 'firebase/firestore'
-import { getAuth } from 'firebase/auth'
-import { getStorage } from 'firebase/storage'
-import { getFunctions } from 'firebase/functions'
+import { getAuth, connectAuthEmulator } from 'firebase/auth'
+import { getStorage, connectStorageEmulator } from 'firebase/storage'
+import { getFunctions, connectFunctionsEmulator } from 'firebase/functions'
 import { getMessaging, isSupported as messagingIsSupported } from 'firebase/messaging'
 
 const firebaseConfig = {
@@ -36,6 +36,18 @@ export const auth = getAuth(app)
 export const secondaryAuth = getAuth(secondaryApp)
 export const storage = getStorage(app)
 export const functions = getFunctions(app)
+
+// Local development against the Firebase Emulator Suite. Opt in with
+// VITE_USE_EMULATORS=true in .env.local (dev server only, never in a build)
+// so local work cannot touch production data. See README "Local emulators".
+export const usingEmulators = import.meta.env.DEV && import.meta.env.VITE_USE_EMULATORS === 'true'
+if (usingEmulators) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true })
+  connectAuthEmulator(secondaryAuth, 'http://127.0.0.1:9099', { disableWarnings: true })
+  connectFirestoreEmulator(db, '127.0.0.1', 8080)
+  connectStorageEmulator(storage, '127.0.0.1', 9199)
+  connectFunctionsEmulator(functions, '127.0.0.1', 5001)
+}
 
 // Cloud Messaging is only available in browsers with service-worker + push
 // support; resolve to null elsewhere so callers can no-op gracefully.

@@ -8,9 +8,8 @@ import { auth, secondaryAuth, db, functions } from './firebase'
 import { httpsCallable } from 'firebase/functions'
 import { DataProvider, useData } from './DataContext'
 import {
-  addExtra, updateNotification, updateJob, updateExtra,
-  sendExtraToQBS, approveExtra, rejectExtra,
-  passInspection, failInspection, createJob, addSubmit,
+  updateNotification, updateJob,
+  passInspection, failInspection, createJob,
   addMaterial, updateMaterial, useHistory, addHistory,
 } from './hooks/useFirestore'
 import { Button } from '@/components/ui/button'
@@ -74,14 +73,14 @@ import {
   EmptyState, AllClearState, FilterBar, PageSkeleton,
   // Phase 19 — primitives extracted from App.jsx
   ProgressBar, StatCard,
-  inspMeta, iMeta, statusMeta, sMeta,
+  iMeta,
   InspBadge, JobBadge,
   InlineStatusSelect, InlinePhaseSelect,
   BillingStatusSelect, MatStatusBadge,
 } from './components/shared'
 // daysSince is defined locally in this file with identical semantics, so we
 // don't re-import it from agent/scoring (would be a duplicate declaration).
-import { classifyRisk, hasFailedInspection, isBillingReady, isHvacStartupBlocked } from './agent/scoring'
+import { classifyRisk, hasFailedInspection, isBillingReady } from './agent/scoring'
 import { ZONES, getZoneId } from './agent/zones'
 
 // Phase 18 — Domain helpers extracted from App.jsx into src/lib/.
@@ -113,7 +112,7 @@ import {
   fmtSubDate, subJobKey,
 } from './lib/subs'
 import {
-  jobName, phaseLabel,
+  jobName,
   JOB_FILTERS, JOB_FORM_INITIAL,
   isJobComplete, jobStaleness, jobMatchesFilter,
   jobNextAction, jobRiskMeta, fmtJobDate,
@@ -122,7 +121,6 @@ import {
   BRIEF_CATEGORY_META, SEVERITY_RANK,
   severityTone, severityColor, buildBriefingItems,
 } from './lib/briefing'
-import { generateInvoicePdf } from './lib/generateInvoicePdf'
 import { exportToCsv } from './lib/exportCsv'
 import AppShell from './components/shell/AppShell'
 import Sidebar from './components/shell/Sidebar'
@@ -221,7 +219,6 @@ const MOBILE_MORE = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const fmt$ = (n) => `$${Number(n).toLocaleString()}`
 
 // jobName moved to src/lib/jobs.js (Phase 18).
 // BILLING_STATUSES, BILLING_STATUS_LABEL, BILLING_STATUS_COLOR moved to
@@ -261,7 +258,7 @@ const daysSince = (date) => {
 
 // ── Login Screen ──────────────────────────────────────────────────────────────
 
-function LoginScreen({ onSignup }) {
+function LoginScreen() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
@@ -383,11 +380,9 @@ function LoginScreen({ onSignup }) {
               </p>
             )}
           </form>
-          <button
-            className="mt-4 text-xs text-muted-foreground hover:text-foreground w-full text-center transition-colors"
-            onClick={onSignup}>
-            Create account (owner setup)
-          </button>
+          <p className="mt-4 text-xs text-muted-foreground text-center">
+            Need access? Ask a P2 administrator to create your account.
+          </p>
         </CardContent>
       </Card>
     </div>
@@ -418,7 +413,7 @@ function CreateUserModal({ onClose }) {
         .split(/[\s,]+/)
         .map(s => s.trim().toUpperCase())
         .filter(Boolean)
-      await setDoc(doc(db, 'users', cred.user.uid), {
+      const profile = {
         email: email.trim(),
         displayName: displayName.trim() || email.trim(),
         role,
@@ -428,7 +423,15 @@ function CreateUserModal({ onClose }) {
           clientJobIds: parsedClientJobs,
         } : {}),
         createdAt: new Date().toISOString(),
-      })
+      }
+      try {
+        await setDoc(doc(db, 'users', cred.user.uid), profile)
+      } catch (err) {
+        // Never leave a login behind without a role record.
+        await cred.user.delete().catch(() => {})
+        await signOut(secondaryAuth).catch(() => {})
+        throw err
+      }
       await signOut(secondaryAuth)
       setSuccess(`Account created for ${email.trim()}.`)
       setEmail(''); setPassword(''); setDisplayName(''); setClientJobs('')
@@ -3620,7 +3623,6 @@ export default function P2DashboardV4() {
   const [clientName, setClientName]   = useState('')
   const [clientJobIds, setClientJobIds] = useState([])
   const [termsAccepted, setTermsAccepted] = useState(false)
-  const [showSignup, setShowSignup]   = useState(false)
   const [showCreateUser, setShowCreateUser] = useState(false)
   const [oauthState, setOauthState]   = useState(null) // null | 'loading' | 'success' | { error: string }
   const [oauthProvider, setOauthProvider] = useState(null) // 'QuickBooks' | 'CompanyCam'
@@ -3772,19 +3774,9 @@ export default function P2DashboardV4() {
   }
 
   if (!user) {
-    if (showSignup) {
-      return (
-        <div className="dark min-h-screen bg-background">
-          <CreateUserModal onClose={() => setShowSignup(false)} />
-          <LoginScreen onSignup={() => setShowSignup(false)} />
-        </div>
-      )
-    }
-    return (
-      <DataProvider>
-        <LoginScreen onSignup={() => setShowSignup(true)} />
-      </DataProvider>
-    )
+    // No data listeners and no self-service signup while signed out: accounts
+    // are created by staff from inside the app (Create User).
+    return <LoginScreen />
   }
 
   const tenant = TENANTS.find(t => t.id === tenantId)
