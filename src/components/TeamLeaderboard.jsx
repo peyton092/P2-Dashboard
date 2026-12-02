@@ -149,7 +149,8 @@ function Stat({ label, value, sub, color }) {
   )
 }
 
-function ReviewLinkPanel({ name, url, onClose }) {
+function ReviewLinkPanel({ name, url, onClose, onLogReview }) {
+  const [logged, setLogged] = useState(false)
   const [copied, setCopied] = useState(false)
   const msg = `Hi! Could you take 30 seconds to leave us a Google review? It really helps the team. Here's the link: ${url} — Thanks, ${name} @ P2 Field Services`
 
@@ -160,11 +161,25 @@ function ReviewLinkPanel({ name, url, onClose }) {
     navigator.clipboard.writeText(msg).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000) })
   }
 
+  const logRow = (
+    <div className="flex items-center justify-between gap-2 pt-1">
+      <span className="text-[11px] text-zinc-400">Customer left the review?</span>
+      <Button size="sm" className="h-7 text-xs" disabled={logged}
+        style={{ backgroundColor: '#eab308', color: '#000' }}
+        onClick={async () => { setLogged(true); try { await onLogReview(name) } catch { setLogged(false) } }}>
+        {logged ? 'Review logged' : `Log review (+${PTS.review} pts)`}
+      </Button>
+    </div>
+  )
+
   if (!url) return (
-    <div className="mx-4 mb-3 p-3 rounded-lg border text-xs text-zinc-400"
+    <div className="mx-4 mb-3 p-3 rounded-lg border text-xs text-zinc-400 space-y-2"
       style={{ borderColor: '#ffffff15', backgroundColor: '#ffffff08' }}>
-      No Google Review URL set. Configure it in the link settings above.
-      <button onClick={onClose} className="ml-3 underline text-zinc-500">Close</button>
+      <div>
+        No Google Review URL set. Configure it in the link settings above.
+        <button onClick={onClose} className="ml-3 underline text-zinc-500">Close</button>
+      </div>
+      {logRow}
     </div>
   )
 
@@ -197,13 +212,14 @@ function ReviewLinkPanel({ name, url, onClose }) {
           <LinkIcon size={10} /> Copy full message
         </button>
       </div>
+      {logRow}
     </div>
   )
 }
 
 // ── Per-person expandable card ─────────────────────────────────────────────────
 
-function CrewCard({ entry, idx, reviewUrl, isAdding, onSetAdding, onLogReferral, onLogBonus }) {
+function CrewCard({ entry, idx, reviewUrl, isAdding, onSetAdding, onLogReview, onLogReferral, onLogBonus }) {
   const [expanded, setExpanded] = useState(false)
   const [showReviewLink, setShowReviewLink] = useState(false)
   const { name, auto, man, totalPts } = entry
@@ -282,7 +298,7 @@ function CrewCard({ entry, idx, reviewUrl, isAdding, onSetAdding, onLogReferral,
 
       {/* Google review link panel */}
       {showReviewLink && (
-        <ReviewLinkPanel name={name} url={reviewUrl} onClose={() => setShowReviewLink(false)} />
+        <ReviewLinkPanel name={name} url={reviewUrl} onClose={() => setShowReviewLink(false)} onLogReview={onLogReview} />
       )}
 
       {/* Referral confirm */}

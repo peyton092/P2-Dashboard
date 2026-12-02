@@ -128,6 +128,12 @@ import MobileNav from './components/shell/MobileNav'
 
 const O = '#F47920'
 
+// Bump when the builder Terms of Access text changes; builders re-accept once.
+const TERMS_VERSION = 'v2026.04.16'
+
+// Roles the app understands. Must match firestore.rules isMember().
+const KNOWN_ROLES = new Set(['owner', 'internal', 'builder', 'client'])
+
 const TENANTS = [
   { id: 'p2-core', name: 'P2 Internal',          slug: 'p2'     },
   { id: 'qbs',     name: 'QBS Builder Portal',    slug: 'qbs'    },
@@ -531,7 +537,7 @@ function CreateUserModal({ onClose }) {
 function TermsGate({ tenantId, tenantName, onAccept }) {
   const [checked, setChecked] = useState(false)
   const [saving, setSaving] = useState(false)
-  const version = 'v2026.04.16'
+  const version = TERMS_VERSION
 
   const handleAccept = async () => {
     if (!checked) return
@@ -3623,6 +3629,7 @@ export default function P2DashboardV4() {
   const [clientName, setClientName]   = useState('')
   const [clientJobIds, setClientJobIds] = useState([])
   const [termsAccepted, setTermsAccepted] = useState(false)
+  const [accountLookupFailed, setAccountLookupFailed] = useState(false)
   const [showCreateUser, setShowCreateUser] = useState(false)
   const [oauthState, setOauthState]   = useState(null) // null | 'loading' | 'success' | { error: string }
   const [oauthProvider, setOauthProvider] = useState(null) // 'QuickBooks' | 'CompanyCam'
@@ -3640,7 +3647,7 @@ export default function P2DashboardV4() {
       : { provider: 'CompanyCam', fn: 'ccCallback', data: { code, state } }
   })
 
-  // ?portal=qbs forces builder QBS portal view (bypasses auth/terms — for demos/links)
+  // ?portal=qbs forces the builder QBS portal view (signed-in users only)
   const [forcedPortal] = useState(() => {
     const p = new URLSearchParams(window.location.search)
     return p.get('portal')
@@ -3681,22 +3688,33 @@ export default function P2DashboardV4() {
 
       // Always consult the users doc when claims are incomplete (client scoping
       // and tenant/role are commonly stored there rather than as custom claims).
+      // An account with no role anywhere is NOT staff: it gets the "not set up"
+      // screen, and firestore.rules deny it all project data.
+      let lookupFailed = false
       if (!r || cJobs === null) {
         try {
           const snap = await getDoc(doc(db, 'users', firebaseUser.uid))
           if (snap.exists()) {
             const u = snap.data()
-            r   = r   || u.role     || 'internal'
+            r   = r   || u.role || null
             tid = u.tenantId || tid
             dn  = u.displayName || dn
             cName = cName || u.clientName || u.displayName || ''
             if (cJobs === null) cJobs = Array.isArray(u.clientJobIds) ? u.clientJobIds : []
-          } else if (!r) {
-            r = 'internal'
           }
         } catch {
-          if (!r) r = 'internal'
+          lookupFailed = !r
         }
+      }
+      if (!KNOWN_ROLES.has(r)) r = null
+
+      // Builders accept the Terms of Access once per version, not every visit.
+      let accepted = false
+      if (r === 'builder') {
+        try {
+          const t = await getDoc(doc(db, 'users', firebaseUser.uid, 'termsAcceptances', TERMS_VERSION))
+          accepted = t.exists()
+        } catch { /* show the gate; accepting again is harmless */ }
       }
 
       setUser(firebaseUser)
@@ -3705,6 +3723,8 @@ export default function P2DashboardV4() {
       setTenantId(tid)
       setClientName(cName)
       setClientJobIds(cJobs || [])
+      setTermsAccepted(accepted)
+      setAccountLookupFailed(lookupFailed)
       setAuthLoading(false)
     })
     return unsub
@@ -3757,8 +3777,16 @@ export default function P2DashboardV4() {
     )
   }
 
-  // ?portal=qbs URL bypass — ALWAYS forces builder portal, even if logged in as internal.
-  // This is what gets shared with QBS coordinators — they should never see internal P2 data.
+  // No data listeners and no self-service signup while signed out: accounts
+  // are created by staff from inside the app (Create User).
+  if (!user) return <LoginScreen />
+
+  if (!role) {
+    return <AccountNotReady email={user.email} lookupFailed={accountLookupFailed} onLogout={handleLogout} />
+  }
+
+  // ?portal=qbs forces the builder portal view, even for internal staff (handy
+  // for previewing what QBS sees). It requires sign in like everything else.
   if (forcedPortal === 'qbs') {
     return (
       <DataProvider tenantId="qbs" role="builder">
@@ -3771,12 +3799,6 @@ export default function P2DashboardV4() {
         </Suspense>
       </DataProvider>
     )
-  }
-
-  if (!user) {
-    // No data listeners and no self-service signup while signed out: accounts
-    // are created by staff from inside the app (Create User).
-    return <LoginScreen />
   }
 
   const tenant = TENANTS.find(t => t.id === tenantId)
@@ -3827,6 +3849,39 @@ export default function P2DashboardV4() {
           />
       }
     </DataProvider>
+  )
+}
+
+function AccountNotReady({ email, lookupFailed, onLogout }) {
+  return (
+    <div className="dark min-h-screen bg-background flex items-center justify-center p-6">
+      <Card className="w-full max-w-sm border-white/10 bg-white/5">
+        <CardHeader>
+          <CardTitle className="text-sm flex items-center gap-2">
+            <LockIcon size={14} style={{ color: O }} />
+            {lookupFailed ? 'Could not check your access' : 'Your account is not set up yet'}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm text-muted-foreground">
+          {lookupFailed ? (
+            <p>We could not reach the server to confirm your access. Check your connection and try again.</p>
+          ) : (
+            <p>
+              You are signed in as <span className="text-foreground">{email}</span>, but no role has been
+              assigned to this account. Ask a P2 administrator to give you access.
+            </p>
+          )}
+          <div className="flex gap-2">
+            {lookupFailed && (
+              <Button className="flex-1 text-white" style={{ backgroundColor: O }} onClick={() => window.location.reload()}>
+                Try again
+              </Button>
+            )}
+            <Button variant="outline" className="flex-1" onClick={onLogout}>Sign out</Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
   )
 }
 

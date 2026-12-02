@@ -14,8 +14,8 @@
   `clientJobIds`. (Builders may write their own `termsAcceptances`.)
 - **Push tokens (`fcm_tokens`):** a user registers their own; staff read all.
 - **Operational data** (jobs, extras, notifications, subs, materials, permits,
-  submits, daily_reports, urgent_items, history, supplier_invoices): signed-in
-  read/write.
+  submits, daily_reports, urgent_items, history, supplier_invoices): read/write
+  for accounts with a role (owner, internal, builder, client).
 - **Storage:** auth required; uploads capped at 25 MB.
 
 Role resolution uses a custom claim (`request.auth.token.role`) when present,
@@ -39,20 +39,28 @@ Staff checks previously failed for every account without a custom `role` claim,
 because reading a missing claim raises an error in rules. `userRole()` now reads
 the claim with `.get('role', null)`.
 
-## Open risk: unprovisioned accounts
+## Unprovisioned accounts
 
-Operational collections are readable and writable by ANY signed in account,
-including one with no `users/{uid}` record. If Email/Password sign up is open in
-Firebase Authentication, a stranger can create an account with the public web
-API key and then read or change jobs, change orders, and the rest of the
-operational data. Close it by doing both:
+An account with no role (no `role` claim and no `users/{uid}` document) gets
+no project data: the rules require `isMember()` for operational collections,
+and the app shows a "not set up" screen instead of treating it as staff. The
+deploy workflow refuses to ship while any existing account lacks a role (see
+README, "The lockout check").
 
-1. Firebase console, Authentication, Settings, User actions: turn off
-   "Enable create (sign up)" once staff accounts are created another way, or
-   move account creation into a Cloud Function.
-2. Require a provisioned role in the rules for operational data
-   (`userRole() in ['owner','internal','builder','client']`). Confirm first that
-   every real user has a `users/{uid}` record, or they will be locked out.
+Still recommended: Firebase console, Authentication, Settings, User actions,
+turn off "Enable create (sign up)". Staff create accounts from inside the app,
+so public sign up is not needed, and a stranger's empty account is noise.
+
+## Integrations
+
+QuickBooks and CompanyCam callables require a staff role (owner or internal),
+not just a signed in account. Settings reads connection status through the
+`integrationStatus` function, which returns no secrets.
+
+Follow up once that function is live: remove the token document fallback in
+`SettingsPage.jsx` and change `qb_config` / `cc_config` rules so clients can
+read only the `sync` document. Cloud Functions use the Admin SDK and are not
+affected by rules.
 
 ## Known limitation — read isolation
 

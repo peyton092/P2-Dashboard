@@ -975,11 +975,15 @@ export function DataProvider({ children, tenantId = null, role = null, clientJob
 
   const loading = jobsLoading || extrasLoading || notifsLoading || subsLoading || matsLoading || submitsLoading || drLoading || uiLoading
 
-  const allJobs   = firestoreJobs.length      > 0 ? firestoreJobs      : STATIC_JOBS
-  const allExtras = firestoreExtras.length    > 0 ? firestoreExtras    : STATIC_EXTRAS
-  const notifs    = firestoreNotifs.length    > 0 ? firestoreNotifs    : STATIC_NOTIFS
-  const subs      = firestoreSubs.length      > 0 ? firestoreSubs      : STATIC_SUBS
-  const materials = firestoreMaterials.length > 0 ? firestoreMaterials : STATIC_MATERIALS
+  // Show only real data. The old fallback to the bundled demo data made an
+  // empty or permission-denied collection look like live jobs and change
+  // orders (a builder could be asked to approve a demo change order). A new
+  // database is filled by the first staff sign in instead (seedFirestore).
+  const allJobs   = firestoreJobs
+  const allExtras = firestoreExtras
+  const notifs    = firestoreNotifs
+  const subs      = firestoreSubs
+  const materials = firestoreMaterials
   const submits   = firestoreSubmits
 
   // Client portal: scope strictly to the explicit set of job IDs the client owns.

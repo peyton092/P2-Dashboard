@@ -77,6 +77,40 @@ The emulator switch only works in the dev server. A production build always talk
 Emulator data is wiped when the emulators stop. The first staff sign in seeds the 44 demo jobs.
 File uploads and the QuickBooks or CompanyCam buttons also need the storage and functions emulators, which have not been exercised yet.
 
+## Deploying
+
+Merging to `main` deploys automatically (`.github/workflows/deploy.yml`):
+web app, Firestore rules, and Storage rules first, then Cloud Functions.
+Pull requests run lint and build (`ci.yml`).
+
+### One time setup
+
+1. Firebase console, Project settings, Service accounts: click
+   **Generate new private key** and download the JSON file.
+2. GitHub repository, Settings, Secrets and variables, Actions:
+   add a repository secret named `FIREBASE_SERVICE_ACCOUNT` and paste the whole JSON file.
+   Delete the downloaded file afterwards.
+3. Optional, for web push: add a repository **variable** `VITE_FCM_VAPID_KEY`.
+4. Actions tab, Deploy, **Run workflow** (or push to `main`).
+
+The service account needs permission to deploy Hosting, rules, and Functions.
+If a step fails with a permission error, give that account the
+**Firebase Admin** role in Google Cloud IAM.
+
+### The lockout check
+
+Accounts with no role get no access. Before deploying, the workflow lists every
+sign in account with no role and stops if it finds any, so no one on the team
+is locked out by surprise. The log shows shortened emails only, because the
+repository is public; the full list is in the Firebase console, Authentication.
+
+To continue, run the Deploy workflow by hand and fill in:
+
+1. **grant_internal_to**: the staff emails among those accounts (comma
+   separated). They get the internal staff role, then the deploy continues.
+2. **allow_unprovisioned**: tick it if none of the remaining accounts should
+   have access.
+
 ### Checks before shipping
 
 ```bash

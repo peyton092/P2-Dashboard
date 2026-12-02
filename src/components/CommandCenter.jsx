@@ -504,7 +504,7 @@ export default function CommandCenter() {
                         className="shrink-0 flex items-center justify-center rounded-full text-[10px] font-bold"
                         style={{ width: 26, height: 26, backgroundColor: O + '22', color: O }}
                       >
-                        {p.pm.split(' ').map(s => s[0]).join('').slice(0, 2)}
+                        {String(p.pm || '?').split(' ').map(s => s[0]).join('').slice(0, 2)}
                       </div>
                       <span className="text-sm font-semibold text-zinc-100 truncate">{p.pm}</span>
                     </div>

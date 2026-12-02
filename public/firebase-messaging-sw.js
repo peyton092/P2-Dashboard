@@ -3,8 +3,8 @@
    inlined here (same values as src/firebase.js — safe to expose). */
 /* global firebase */
 
-importScripts('https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js')
-importScripts('https://www.gstatic.com/firebasejs/10.12.0/firebase-messaging-compat.js')
+importScripts('https://www.gstatic.com/firebasejs/12.19.0/firebase-app-compat.js')
+importScripts('https://www.gstatic.com/firebasejs/12.19.0/firebase-messaging-compat.js')
 
 firebase.initializeApp({
   apiKey: 'AIzaSyDm5I5iCbe3_0IZdtabw4WYTMW1YTaL9R4',

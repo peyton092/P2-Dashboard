@@ -483,7 +483,7 @@ function PMEmptyState({ filter, hasSearch }) {
 
 function PMRow({ s, expanded, onToggle }) {
   const zone = ZONES[PM_TO_ZONE[s.pm]] || ZONES['zone-7']
-  const initials = s.pm.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
+  const initials = String(s.pm || '?').split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
   const accent = zone.color || O
   const nextColor = TONE_COLOR[s.pressure.tone] || TONE_COLOR.mute
 
