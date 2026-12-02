@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect } from 'react'
-import { collection, getDocs, writeBatch, doc, serverTimestamp, setDoc } from 'firebase/firestore'
+import { collection, getDocsFromServer, writeBatch, doc, serverTimestamp, query, limit } from 'firebase/firestore'
 import { db } from './firebase'
 import { useJobs, useAllExtras, useNotifications, useSubs, useMaterials, useSubmits, useDailyReports, useUrgentItems, useSettings, useAgentAlerts } from './hooks/useFirestore'
 
@@ -906,38 +906,42 @@ function agentFields(job) {
 
 // ── Seed / migrate Firestore — NEVER overwrites user-edited fields ────────────
 
-async function seedFirestore() {
-  const snap = await getDocs(collection(db, 'jobs'))
+// Safety properties:
+//   - Reads from the server only. A cached (possibly empty) offline result must
+//     never be mistaken for an empty database.
+//   - Deterministic document IDs, so two racing first runs write the same docs
+//     instead of duplicating every job.
+//   - One in-flight run per page load (React StrictMode mounts effects twice).
 
-  if (!snap.empty) {
-    console.log('[seed] Jobs already exist — skipping seed')
-    return
-  }
+let seedPromise = null
 
-  console.log('[seed] Empty collection — running first-time seed')
+function seedFirestore() {
+  if (!seedPromise) seedPromise = runSeed().catch((err) => { seedPromise = null; throw err })
+  return seedPromise
+}
+
+async function runSeed() {
+  const snap = await getDocsFromServer(query(collection(db, 'jobs'), limit(1)))
+  if (!snap.empty) return
+
+  console.log('[seed] Empty collection, running first-time seed')
   const batch = writeBatch(db)
 
   STATIC_JOBS.forEach(job => {
-    const ref = doc(collection(db, 'jobs'))
-    batch.set(ref, { ...job, ...agentFields(job), _seeded: true, createdAt: serverTimestamp() })
+    batch.set(doc(db, 'jobs', job.id), { ...job, ...agentFields(job), _seeded: true, createdAt: serverTimestamp() })
   })
-
-  if (true) {
-    STATIC_EXTRAS.forEach(extra => {
-      const ref = doc(collection(db, 'extras'))
-      batch.set(ref, { ...extra, createdAt: serverTimestamp() })
-    })
-    STATIC_NOTIFS.forEach(n => {
-      const ref = doc(collection(db, 'notifications'))
-      batch.set(ref, { type: n.type, msg: n.msg, read: n.read, createdAt: serverTimestamp() })
-    })
-    STATIC_SUBS.forEach(sub => {
-      batch.set(doc(db, 'subs', sub.id), sub)
-    })
-    STATIC_MATERIALS.forEach(m => {
-      batch.set(doc(db, 'materials', m.id), { ...m, createdAt: serverTimestamp() })
-    })
-  }
+  STATIC_EXTRAS.forEach(extra => {
+    batch.set(doc(db, 'extras', extra.id), { ...extra, createdAt: serverTimestamp() })
+  })
+  STATIC_NOTIFS.forEach(n => {
+    batch.set(doc(db, 'notifications', `seed-${n.id}`), { type: n.type, msg: n.msg, read: n.read, createdAt: serverTimestamp() })
+  })
+  STATIC_SUBS.forEach(sub => {
+    batch.set(doc(db, 'subs', sub.id), sub)
+  })
+  STATIC_MATERIALS.forEach(m => {
+    batch.set(doc(db, 'materials', m.id), { ...m, createdAt: serverTimestamp() })
+  })
 
   await batch.commit()
 }
@@ -956,22 +960,30 @@ export function DataProvider({ children, tenantId = null, role = null, clientJob
   const { dailyReports: firestoreDailyReports, loading: drLoading } = useDailyReports()
   const { urgentItems: firestoreUrgentItems, loading: uiLoading }   = useUrgentItems()
   const { settings }                                                 = useSettings()
-  const { alerts: agentAlerts, loading: alertsLoading }             = useAgentAlerts()
+  const { alerts: agentAlerts }                                     = useAgentAlerts()
   const [seeded, setSeeded] = useState(false)
 
+  // Only signed-in staff may seed an empty database. Portals (builder, client,
+  // and the unauthenticated ?portal=qbs demo) never write seed data.
+  const canSeed = role === 'owner' || role === 'internal'
   useEffect(() => {
+    if (!canSeed) return
     seedFirestore()
       .then(() => setSeeded(true))
       .catch(() => setSeeded(true))
-  }, [])
+  }, [canSeed])
 
   const loading = jobsLoading || extrasLoading || notifsLoading || subsLoading || matsLoading || submitsLoading || drLoading || uiLoading
 
-  const allJobs   = firestoreJobs.length      > 0 ? firestoreJobs      : STATIC_JOBS
-  const allExtras = firestoreExtras.length    > 0 ? firestoreExtras    : STATIC_EXTRAS
-  const notifs    = firestoreNotifs.length    > 0 ? firestoreNotifs    : STATIC_NOTIFS
-  const subs      = firestoreSubs.length      > 0 ? firestoreSubs      : STATIC_SUBS
-  const materials = firestoreMaterials.length > 0 ? firestoreMaterials : STATIC_MATERIALS
+  // Show only real data. The old fallback to the bundled demo data made an
+  // empty or permission-denied collection look like live jobs and change
+  // orders (a builder could be asked to approve a demo change order). A new
+  // database is filled by the first staff sign in instead (seedFirestore).
+  const allJobs   = firestoreJobs
+  const allExtras = firestoreExtras
+  const notifs    = firestoreNotifs
+  const subs      = firestoreSubs
+  const materials = firestoreMaterials
   const submits   = firestoreSubmits
 
   // Client portal: scope strictly to the explicit set of job IDs the client owns.

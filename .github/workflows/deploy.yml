@@ -1,0 +1,90 @@
+name: Deploy
+
+# Ships the web app, Firestore rules, and Storage rules to Firebase on every
+# push to main, then deploys Cloud Functions. One time setup: see README,
+# "Deploying".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      grant_internal_to:
+        description: Emails (comma separated) of existing accounts to give the internal staff role before deploying
+        required: false
+        default: ''
+      allow_unprovisioned:
+        description: Deploy even if some accounts have no role (they will be locked out)
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FIREBASE_PROJECT: p2-dashboard
+  FIREBASE_TOOLS: firebase-tools@15.37.0
+
+jobs:
+  web:
+    name: Web app and rules
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Credentials present
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA" ]; then
+            echo "::error::Repository secret FIREBASE_SERVICE_ACCOUNT is not set. See README, Deploying."
+            exit 1
+          fi
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+        env:
+          VITE_FCM_VAPID_KEY: ${{ vars.VITE_FCM_VAPID_KEY }}
+      - run: npm ci --prefix functions
+
+      - name: Check no one gets locked out
+        env:
+          GRANT_INTERNAL_TO: ${{ inputs.grant_internal_to }}
+          ALLOW_UNPROVISIONED: ${{ inputs.allow_unprovisioned }}
+        run: node scripts/check-accounts.mjs
+
+      - name: Deploy hosting, Firestore rules, Storage rules
+        run: npx --yes "$FIREBASE_TOOLS" deploy --only hosting,firestore:rules,storage --project "$FIREBASE_PROJECT" --non-interactive
+
+  functions:
+    name: Cloud Functions
+    needs: web
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Credentials
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+      - run: npm ci --prefix functions
+      - name: Deploy functions
+        run: npx --yes "$FIREBASE_TOOLS" deploy --only functions --project "$FIREBASE_PROJECT" --non-interactive

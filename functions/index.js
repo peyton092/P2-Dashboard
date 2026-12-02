@@ -94,9 +94,23 @@ const ccCallableOpts = {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-const requireAuth = (req) => {
+// Integrations are staff only. Builders and clients are signed in too, so
+// "signed in" alone would let a portal user connect or disconnect the
+// company's QuickBooks or CompanyCam account. Role comes from the custom claim
+// when present, otherwise from users/{uid}, matching firestore.rules.
+const STAFF_ROLES = new Set(['owner', 'internal'])
+
+async function requireStaff(req) {
   if (!req.auth) {
-    throw new HttpsError('unauthenticated', 'You must be signed in to manage QuickBooks.')
+    throw new HttpsError('unauthenticated', 'You must be signed in.')
+  }
+  let role = req.auth.token?.role || null
+  if (!role) {
+    const snap = await db.collection('users').doc(req.auth.uid).get()
+    role = snap.exists ? snap.data()?.role || null : null
+  }
+  if (!STAFF_ROLES.has(role)) {
+    throw new HttpsError('permission-denied', 'Only P2 staff can manage integrations.')
   }
   return req.auth
 }
@@ -104,11 +118,33 @@ const requireAuth = (req) => {
 const basicAuth = () =>
   'Basic ' + Buffer.from(`${QB_CLIENT_ID.value()}:${QB_CLIENT_SECRET.value()}`).toString('base64')
 
+// ── integrationStatus ──────────────────────────────────────────────────────────
+// Connection status for the Settings page. Returns only non secret fields, so
+// the browser never needs to read the OAuth token documents.
+const toIso = (v) => {
+  const d = v?.toDate?.() || (v ? new Date(v) : null)
+  return d && !isNaN(d.getTime()) ? d.toISOString() : null
+}
+
+export const integrationStatus = onCall({ region, cors: true }, async (req) => {
+  await requireStaff(req)
+  const [qb, cc] = await Promise.all([
+    db.collection('qb_config').doc('tokens').get(),
+    db.collection('cc_config').doc('tokens').get(),
+  ])
+  const q = qb.exists ? qb.data() : {}
+  const c = cc.exists ? cc.data() : {}
+  return {
+    quickbooks: { connected: !!q.access_token, realmId: q.realmId || null, connectedAt: toIso(q.connectedAt) },
+    companycam: { connected: !!c.access_token, scope: c.scope || null, connectedAt: toIso(c.connectedAt) },
+  }
+})
+
 // ── qbAuth ────────────────────────────────────────────────────────────────────
 // Generates a one-time `state` token, stores it, and returns the Intuit
 // authorization URL. Frontend then does `window.location.href = data.authUrl`.
 export const qbAuth = onCall(callableOpts, async (req) => {
-  const auth = requireAuth(req)
+  const auth = await requireStaff(req)
 
   const state = randomBytes(24).toString('hex')
   await db.collection('qb_config').doc('oauth_states').set(
@@ -131,7 +167,7 @@ export const qbAuth = onCall(callableOpts, async (req) => {
 // Frontend extracts ?code=…&state=…&realmId=… from the redirect URL and
 // posts them here. We verify state, exchange the code for tokens, and persist.
 export const qbCallback = onCall(callableOpts, async (req) => {
-  const auth = requireAuth(req)
+  const auth = await requireStaff(req)
   const { code, state, realmId } = req.data || {}
 
   if (!code || !state || !realmId) {
@@ -202,7 +238,7 @@ export const qbCallback = onCall(callableOpts, async (req) => {
 // ── qbDisconnect ──────────────────────────────────────────────────────────────
 // Revokes the refresh token at Intuit and deletes the local tokens doc.
 export const qbDisconnect = onCall(callableOpts, async (req) => {
-  requireAuth(req)
+  await requireStaff(req)
 
   const ref  = db.collection('qb_config').doc('tokens')
   const snap = await ref.get()
@@ -398,7 +434,7 @@ async function syncCompanyCamPhotos() {
 
 // ── ccSyncPhotos (manual trigger from Settings) ───────────────────────────────
 export const ccSyncPhotos = onCall(ccCallableOpts, async (req) => {
-  requireAuth(req)
+  await requireStaff(req)
   try {
     return { ok: true, ...(await syncCompanyCamPhotos()) }
   } catch (e) {
@@ -470,7 +506,7 @@ export const onNotificationCreated = onDocumentCreated({ document: 'notification
 // Generates a one-time `state` token, stores it, and returns the CompanyCam
 // authorization URL. Frontend then does `window.location.href = data.authUrl`.
 export const ccAuth = onCall(ccCallableOpts, async (req) => {
-  const auth = requireAuth(req)
+  const auth = await requireStaff(req)
 
   const state = randomBytes(24).toString('hex')
   await db.collection('cc_config').doc('oauth_states').set(
@@ -494,7 +530,7 @@ export const ccAuth = onCall(ccCallableOpts, async (req) => {
 // CompanyCam does not return a realmId — the frontend uses that absence to route
 // the redirect to this function rather than qbCallback.
 export const ccCallback = onCall(ccCallableOpts, async (req) => {
-  const auth = requireAuth(req)
+  const auth = await requireStaff(req)
   const { code, state } = req.data || {}
 
   if (!code || !state) {
@@ -566,7 +602,7 @@ export const ccCallback = onCall(ccCallableOpts, async (req) => {
 // ── ccDisconnect ────────────────────────────────────────────────────────────────
 // Revokes the access token at CompanyCam and deletes the local tokens doc.
 export const ccDisconnect = onCall(ccCallableOpts, async (req) => {
-  requireAuth(req)
+  await requireStaff(req)
 
   const ref  = db.collection('cc_config').doc('tokens')
   const snap = await ref.get()

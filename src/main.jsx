@@ -7,45 +7,31 @@ import { initErrorLogger } from './lib/errorLogger'
 
 initErrorLogger()
 
+// The service worker caches the built app shell for offline use. It is only
+// registered for production builds: in development it would serve stale
+// modules and fight Vite's hot reload. Firestore handles its own offline
+// writes, so there is no request queue to manage here.
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {})
-  })
-
-  window.addEventListener('online', () => {
-    navigator.serviceWorker.controller?.postMessage({ type: 'ONLINE' })
-  })
-
-  navigator.serviceWorker.addEventListener('message', async (event) => {
-    if (event.data?.type === 'WRITE_QUEUED') {
-      try {
-        const pending = JSON.parse(localStorage.getItem('p2_offline_queue') || '[]')
-        pending.push(event.data.entry)
-        localStorage.setItem('p2_offline_queue', JSON.stringify(pending.slice(-50)))
-      } catch {}
-    }
-
-    if (event.data?.type === 'FLUSH_QUEUE') {
-      try {
-        const pending = JSON.parse(localStorage.getItem('p2_offline_queue') || '[]')
-        if (pending.length === 0) return
-        const failed = []
-        for (const entry of pending) {
-          try {
-            await fetch(entry.url, {
-              method: entry.method,
-              headers: entry.headers,
-              body: entry.body || undefined,
-            })
-          } catch {
-            failed.push(entry)
-          }
-        }
-        localStorage.setItem('p2_offline_queue', JSON.stringify(failed))
-      } catch {}
-    }
-  })
+  if (import.meta.env.PROD) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {})
+    })
+    // Hand the worker the files this page already loaded, so a first visit
+    // is enough to work offline afterwards.
+    navigator.serviceWorker.ready.then((reg) => {
+      const urls = performance.getEntriesByType('resource').map((r) => r.name)
+      reg.active?.postMessage({ type: 'CACHE_URLS', urls })
+    }).catch(() => {})
+  } else {
+    navigator.serviceWorker.getRegistrations()
+      .then((regs) => regs.forEach((r) => { if (r.active?.scriptURL.endsWith('/sw.js')) r.unregister() }))
+      .catch(() => {})
+  }
 }
+
+// Drop the request queue written by older builds. It held raw Firebase
+// requests, including authorization headers, in localStorage.
+try { localStorage.removeItem('p2_offline_queue') } catch { /* storage unavailable */ }
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

@@ -1,4 +1,12 @@
-const CACHE_NAME = 'p2-control-v8'
+// P2 Field Control app-shell service worker.
+//
+// Scope: same-origin GET requests only. It keeps the app shell and built
+// assets available offline. It deliberately does NOT touch Firebase traffic:
+// Firestore has its own offline cache and write queue (see src/firebase.js),
+// and intercepting or replaying those requests corrupts its sync stream and
+// replays writes with expired credentials.
+
+const CACHE_NAME = 'p2-control-v9'
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -7,15 +15,24 @@ const STATIC_ASSETS = [
   '/icons.svg',
 ]
 
-// In-memory write queue — survives until SW is terminated
-const writeQueue = []
-
 self.addEventListener('install', (e) => {
-  e.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
-  )
+  e.waitUntil(precache())
   self.skipWaiting()
 })
+
+// Cache the shell plus the build files index.html points at, so the very
+// first visit is enough to reopen the app offline.
+async function precache() {
+  const cache = await caches.open(CACHE_NAME)
+  await cache.addAll(STATIC_ASSETS)
+  try {
+    const html = await (await fetch('/index.html', { cache: 'no-store' })).text()
+    const assets = [...new Set(html.match(/\/assets\/[^"'\s)]+/g) || [])]
+    await Promise.all(assets.map((url) => cache.add(url).catch(() => {})))
+  } catch {
+    // Offline during install: the shell above is still cached.
+  }
+}
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
@@ -30,110 +47,74 @@ self.addEventListener('fetch', (e) => {
   const { request } = e
   const url = new URL(request.url)
 
-  // Network-first: Firestore, Firebase APIs — queue writes when offline
-  if (
-    url.hostname.includes('firestore.googleapis.com') ||
-    url.hostname.includes('firebase.googleapis.com') ||
-    url.hostname.includes('identitytoolkit.googleapis.com') ||
-    url.pathname.startsWith('/api/')
-  ) {
-    if (request.method !== 'GET') {
-      e.respondWith(
-        fetch(request.clone()).catch(async () => {
-          const body = await request.text().catch(() => '')
-          const entry = {
-            url: request.url,
-            method: request.method,
-            headers: Object.fromEntries(request.headers.entries()),
-            body,
-            timestamp: Date.now(),
-          }
-          writeQueue.push(entry)
-          // Notify all clients so they can persist to localStorage
-          const clients = await self.clients.matchAll()
-          clients.forEach((c) => c.postMessage({ type: 'WRITE_QUEUED', entry }))
-          // Register background sync if available
-          self.registration.sync?.register('p2-sync-writes').catch(() => {})
-          return new Response(JSON.stringify({ queued: true }), {
-            status: 202,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        })
-      )
-    } else {
-      e.respondWith(
-        fetch(request).catch(() =>
-          new Response('{}', { status: 503, headers: { 'Content-Type': 'application/json' } })
-        )
-      )
-    }
-    return
-  }
+  // Leave everything that is not a same-origin GET to the browser (Firebase,
+  // Cloud Functions, CompanyCam photos, uploads, and so on).
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return
 
-  // HTML navigation — network-first, fall back to /index.html for offline SPA
+  // HTML navigation: network-first, fall back to the cached shell offline.
   if (request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html')) {
     e.respondWith(
       fetch(request)
         .then((response) => {
-          const clone = response.clone()
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
+          if (response.ok) {
+            const clone = response.clone()
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone))
+          }
           return response
         })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match('/index.html')))
+        .catch(() => fromCache('/index.html'))
     )
     return
   }
 
-  // Cache-first: static assets
-  e.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached
-      return fetch(request).then((response) => {
-        if (!response || response.status !== 200 || response.type === 'opaque') {
-          return response
-        }
-        const clone = response.clone()
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
-        return response
-      })
-    })
-  )
+  // Fingerprinted build assets never change: cache-first.
+  if (url.pathname.startsWith('/assets/')) {
+    e.respondWith(
+      fromCache(request).then((cached) => cached || fetchAndCache(request))
+    )
+    return
+  }
+
+  // Other static files (icons, manifest): network-first so updates show up,
+  // cached copy as the offline fallback.
+  e.respondWith(fetchAndCache(request).catch(() => fromCache(request)))
 })
 
-// ── Background sync — replay queued writes ────────────────────────────────────
-
-self.addEventListener('sync', (event) => {
-  if (event.tag === 'p2-sync-writes') {
-    event.waitUntil(replayQueue())
-  }
-})
-
-async function replayQueue() {
-  const toRetry = writeQueue.splice(0)
-  const failed = []
-  for (const entry of toRetry) {
-    try {
-      const res = await fetch(entry.url, {
-        method: entry.method,
-        headers: entry.headers,
-        body: entry.body || undefined,
-      })
-      if (!res.ok) failed.push(entry)
-    } catch {
-      failed.push(entry)
-    }
-  }
-  // Put failed ones back
-  writeQueue.unshift(...failed)
-
-  // Notify clients so they can clear localStorage queue too
-  const clients = await self.clients.matchAll()
-  clients.forEach((c) => c.postMessage({ type: 'FLUSH_QUEUE', replayed: toRetry.length - failed.length }))
+// Match by URL only. Script and style requests carry different headers than
+// the worker's own precache fetches, and hosts answer with `Vary`, which would
+// otherwise make every cached build file miss.
+function fromCache(request) {
+  return caches.match(request, { ignoreVary: true })
 }
 
-// ── Online event — trigger replay ─────────────────────────────────────────────
+function fetchAndCache(request) {
+  return fetch(request).then((response) => {
+    if (response.ok && response.type === 'basic') {
+      const clone = response.clone()
+      caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
+    }
+    return response
+  })
+}
 
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting()
-  if (event.data?.type === 'ONLINE' && writeQueue.length > 0) replayQueue()
+
+  // The page reports files it loaded before this worker took control (lazy
+  // screens opened during the first visit) so they are available offline too.
+  if (event.data?.type === 'CACHE_URLS' && Array.isArray(event.data.urls)) {
+    const urls = event.data.urls.filter((u) => {
+      try {
+        const url = new URL(u, self.location.origin)
+        return url.origin === self.location.origin && url.pathname.startsWith('/assets/')
+      } catch {
+        return false
+      }
+    })
+    event.waitUntil(
+      caches.open(CACHE_NAME).then((cache) =>
+        Promise.all(urls.map((u) => cache.match(u, { ignoreVary: true }).then((hit) => hit || cache.add(u).catch(() => {}))))
+      )
+    )
+  }
 })

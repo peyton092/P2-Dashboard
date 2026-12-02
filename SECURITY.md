@@ -14,12 +14,53 @@
   `clientJobIds`. (Builders may write their own `termsAcceptances`.)
 - **Push tokens (`fcm_tokens`):** a user registers their own; staff read all.
 - **Operational data** (jobs, extras, notifications, subs, materials, permits,
-  submits, daily_reports, urgent_items, history, supplier_invoices): signed-in
-  read/write.
+  submits, daily_reports, urgent_items, history, supplier_invoices): read/write
+  for accounts with a role (owner, internal, builder, client).
 - **Storage:** auth required; uploads capped at 25 MB.
 
 Role resolution uses a custom claim (`request.auth.token.role`) when present,
 otherwise the `users/{uid}` doc.
+
+## Verified in the emulator
+
+Each role (signed out, owner, internal, builder, client, and a self registered
+account with no user record) was exercised against these rules in the Firestore
+emulator:
+
+- Signed out: no access to anything.
+- Owner and internal: can read user records, OAuth config, team scores, app
+  settings, and error logs.
+- Builder, client, unprovisioned: denied on all of the above, and cannot edit
+  their own user record to raise their role.
+- Any signed in account: can create an error log entry in the fixed shape, and
+  cannot read logs back.
+
+Staff checks previously failed for every account without a custom `role` claim,
+because reading a missing claim raises an error in rules. `userRole()` now reads
+the claim with `.get('role', null)`.
+
+## Unprovisioned accounts
+
+An account with no role (no `role` claim and no `users/{uid}` document) gets
+no project data: the rules require `isMember()` for operational collections,
+and the app shows a "not set up" screen instead of treating it as staff. The
+deploy workflow refuses to ship while any existing account lacks a role (see
+README, "The lockout check").
+
+Still recommended: Firebase console, Authentication, Settings, User actions,
+turn off "Enable create (sign up)". Staff create accounts from inside the app,
+so public sign up is not needed, and a stranger's empty account is noise.
+
+## Integrations
+
+QuickBooks and CompanyCam callables require a staff role (owner or internal),
+not just a signed in account. Settings reads connection status through the
+`integrationStatus` function, which returns no secrets.
+
+Follow up once that function is live: remove the token document fallback in
+`SettingsPage.jsx` and change `qb_config` / `cc_config` rules so clients can
+read only the `sync` document. Cloud Functions use the Admin SDK and are not
+affected by rules.
 
 ## Known limitation — read isolation
 

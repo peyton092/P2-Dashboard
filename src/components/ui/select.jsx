@@ -6,7 +6,34 @@ import { Select as SelectPrimitive } from "@base-ui/react/select"
 import { cn } from "@/lib/utils"
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
 
-const Select = SelectPrimitive.Root
+// Base UI shows the raw `value` in the trigger unless the root is given an
+// `items` list (the popup, and so the option labels, are not mounted while the
+// select is closed). Callers here write options as <SelectItem> children, so
+// derive that list from the JSX: the closed trigger then shows the option's
+// label ("All my projects") instead of its internal value ("__ALL__").
+function collectItems(children, out = []) {
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return
+    if (child.type === SelectItem) {
+      out.push({ value: child.props.value, label: child.props.children })
+    } else if (child.props?.children) {
+      collectItems(child.props.children, out)
+    }
+  })
+  return out
+}
+
+function Select({ items, children, ...props }) {
+  const derived = React.useMemo(
+    () => items ?? collectItems(children),
+    [items, children],
+  )
+  return (
+    <SelectPrimitive.Root items={derived.length ? derived : undefined} {...props}>
+      {children}
+    </SelectPrimitive.Root>
+  )
+}
 
 function SelectGroup({
   className,

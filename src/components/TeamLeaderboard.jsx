@@ -107,20 +107,21 @@ async function patchScore(name, updates) {
   })
 }
 
+const reviewUrlRef = () => doc(db, 'app_settings', 'google_review')
+
 function useReviewUrl() {
   const [url, setUrl] = useState('')
   const [loaded, setLoaded] = useState(false)
-  const ref = doc(db, 'app_settings', 'google_review')
 
   useEffect(() => {
-    getDoc(ref).then(snap => {
+    getDoc(reviewUrlRef()).then(snap => {
       if (snap.exists()) setUrl(snap.data().url || '')
       setLoaded(true)
     }).catch(() => setLoaded(true))
   }, [])
 
   async function saveUrl(val) {
-    await setDoc(ref, { url: val, updatedAt: serverTimestamp() }, { merge: true })
+    await setDoc(reviewUrlRef(), { url: val, updatedAt: serverTimestamp() }, { merge: true })
     setUrl(val)
   }
 
@@ -148,7 +149,8 @@ function Stat({ label, value, sub, color }) {
   )
 }
 
-function ReviewLinkPanel({ name, url, onClose }) {
+function ReviewLinkPanel({ name, url, onClose, onLogReview }) {
+  const [logged, setLogged] = useState(false)
   const [copied, setCopied] = useState(false)
   const msg = `Hi! Could you take 30 seconds to leave us a Google review? It really helps the team. Here's the link: ${url} — Thanks, ${name} @ P2 Field Services`
 
@@ -159,11 +161,25 @@ function ReviewLinkPanel({ name, url, onClose }) {
     navigator.clipboard.writeText(msg).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000) })
   }
 
+  const logRow = (
+    <div className="flex items-center justify-between gap-2 pt-1">
+      <span className="text-[11px] text-zinc-400">Customer left the review?</span>
+      <Button size="sm" className="h-7 text-xs" disabled={logged}
+        style={{ backgroundColor: '#eab308', color: '#000' }}
+        onClick={async () => { setLogged(true); try { await onLogReview(name) } catch { setLogged(false) } }}>
+        {logged ? 'Review logged' : `Log review (+${PTS.review} pts)`}
+      </Button>
+    </div>
+  )
+
   if (!url) return (
-    <div className="mx-4 mb-3 p-3 rounded-lg border text-xs text-zinc-400"
+    <div className="mx-4 mb-3 p-3 rounded-lg border text-xs text-zinc-400 space-y-2"
       style={{ borderColor: '#ffffff15', backgroundColor: '#ffffff08' }}>
-      No Google Review URL set. Configure it in the link settings above.
-      <button onClick={onClose} className="ml-3 underline text-zinc-500">Close</button>
+      <div>
+        No Google Review URL set. Configure it in the link settings above.
+        <button onClick={onClose} className="ml-3 underline text-zinc-500">Close</button>
+      </div>
+      {logRow}
     </div>
   )
 
@@ -196,6 +212,7 @@ function ReviewLinkPanel({ name, url, onClose }) {
           <LinkIcon size={10} /> Copy full message
         </button>
       </div>
+      {logRow}
     </div>
   )
 }
@@ -281,7 +298,7 @@ function CrewCard({ entry, idx, reviewUrl, isAdding, onSetAdding, onLogReview, o
 
       {/* Google review link panel */}
       {showReviewLink && (
-        <ReviewLinkPanel name={name} url={reviewUrl} onClose={() => setShowReviewLink(false)} />
+        <ReviewLinkPanel name={name} url={reviewUrl} onClose={() => setShowReviewLink(false)} onLogReview={onLogReview} />
       )}
 
       {/* Referral confirm */}
@@ -378,13 +395,13 @@ function PodiumCard({ name, pts, rank }) {
 export default function TeamLeaderboard() {
   const { dailyReports, loading: reportsLoading } = useDailyReports()
   const { scores, loading: scoresLoading } = useCrewScores()
-  const { url: reviewUrl, loaded: urlLoaded, saveUrl } = useReviewUrl()
+  const { url: reviewUrl, saveUrl } = useReviewUrl()
   const [adding, setAdding] = useState(null)
   const [showUrlEdit, setShowUrlEdit] = useState(false)
-  const [urlDraft, setUrlDraft] = useState('')
+  // null means "not edited yet": show the saved URL until the user types.
+  const [urlDraftEdit, setUrlDraft] = useState(null)
+  const urlDraft = urlDraftEdit ?? reviewUrl
   const [savingUrl, setSavingUrl] = useState(false)
-
-  useEffect(() => { if (urlLoaded) setUrlDraft(reviewUrl) }, [urlLoaded, reviewUrl])
 
   const loading = reportsLoading || scoresLoading
 

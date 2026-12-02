@@ -3,7 +3,7 @@ import {
   updatePassword, EmailAuthProvider,
   reauthenticateWithCredential,
 } from 'firebase/auth'
-import { doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore'
+import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { auth, db, functions } from '../firebase'
 import { enablePushNotifications } from '../lib/push'
@@ -82,27 +82,45 @@ export default function SettingsPage({ onLogout }) {
 
   const [pushBusy, setPushBusy] = useState(false)
 
-  useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'qb_config', 'tokens'), snap => {
-      const d = snap.data()
-      setQbConnected(snap.exists() && !!d?.access_token)
-      setQbCompanyId(d?.realmId || null)
-      const ts = d?.connectedAt?.toDate?.() || (d?.connectedAt ? new Date(d.connectedAt) : null)
-      setQbConnectedAt(ts && !isNaN(ts.getTime()) ? ts : null)
-    }, () => {})
-    return unsub
-  }, [])
+  // Integration status comes from the integrationStatus Cloud Function, which
+  // returns only non secret fields. Reading the token documents directly is a
+  // fallback for the window before that function is deployed; remove it, and
+  // deny client reads of */tokens in firestore.rules, once it is live.
+  const [statusTick, setStatusTick] = useState(0)
+  const refreshStatus = () => setStatusTick(t => t + 1)
 
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'cc_config', 'tokens'), snap => {
-      const d = snap.data()
-      setCcConnected(snap.exists() && !!d?.access_token)
-      setCcScope(d?.scope || null)
-      const ts = d?.connectedAt?.toDate?.() || (d?.connectedAt ? new Date(d.connectedAt) : null)
-      setCcConnectedAt(ts && !isNaN(ts.getTime()) ? ts : null)
-    }, () => {})
-    return unsub
-  }, [])
+    let cancelled = false
+    const toDate = (v) => {
+      const d = v?.toDate?.() || (v ? new Date(v) : null)
+      return d && !isNaN(d.getTime()) ? d : null
+    }
+    const apply = (qb, cc) => {
+      if (cancelled) return
+      setQbConnected(!!qb.connected)
+      setQbCompanyId(qb.realmId || null)
+      setQbConnectedAt(toDate(qb.connectedAt))
+      setCcConnected(!!cc.connected)
+      setCcScope(cc.scope || null)
+      setCcConnectedAt(toDate(cc.connectedAt))
+    }
+    httpsCallable(functions, 'integrationStatus')()
+      .then(({ data }) => apply(data.quickbooks || {}, data.companycam || {}))
+      .catch(async () => {
+        try {
+          const [qb, cc] = await Promise.all([
+            getDoc(doc(db, 'qb_config', 'tokens')),
+            getDoc(doc(db, 'cc_config', 'tokens')),
+          ])
+          const q = qb.data() || {}, c = cc.data() || {}
+          apply(
+            { connected: !!q.access_token, realmId: q.realmId, connectedAt: q.connectedAt },
+            { connected: !!c.access_token, scope: c.scope, connectedAt: c.connectedAt },
+          )
+        } catch { /* not staff, or offline: leave as disconnected */ }
+      })
+    return () => { cancelled = true }
+  }, [statusTick])
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'cc_config', 'sync'), snap => {
@@ -150,6 +168,7 @@ export default function SettingsPage({ onLogout }) {
     try {
       try {
         await httpsCallable(functions, 'qbDisconnect')()
+        refreshStatus()
       } catch {
         // Fallback: clear the token doc directly so the UI reflects disconnect.
         await deleteDoc(doc(db, 'qb_config', 'tokens'))
@@ -202,6 +221,7 @@ export default function SettingsPage({ onLogout }) {
     try {
       try {
         await httpsCallable(functions, 'ccDisconnect')()
+        refreshStatus()
       } catch {
         // Fallback: clear the token doc directly so the UI reflects disconnect.
         await deleteDoc(doc(db, 'cc_config', 'tokens'))
